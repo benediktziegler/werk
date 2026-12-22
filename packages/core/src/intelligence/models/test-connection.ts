@@ -14,7 +14,12 @@ function providerDetail(err: APICallError): {message?: string; code?: string} {
   if (body === undefined && err.responseBody) {
     try {
       body = JSON.parse(err.responseBody);
-    } catch {}
+    } catch {
+      // Some providers answer with a short plain-text reason (e.g. Copilot rejecting a PAT); HTML pages aren't one.
+      const text = err.responseBody.trim();
+      if (text && text.length <= 300 && !/[<>{}]/.test(text))
+        body = {message: text};
+    }
   }
 
   const obj =

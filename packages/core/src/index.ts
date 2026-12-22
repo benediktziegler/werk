@@ -71,6 +71,10 @@ export {
   isBifrostAdapterSupported,
   normalizeBifrostGatewayURL,
 } from './intelligence/models/bifrost.ts';
+export {
+  COPILOT_PROVIDER_ID,
+  discoverCopilotModels,
+} from './intelligence/models/copilot.ts';
 export {modelHarnessFor} from './intelligence/models/harness/registry.ts';
 export {
   configFromCatalog,

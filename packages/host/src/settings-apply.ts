@@ -2,10 +2,12 @@ import {
   BIFROST_PROVIDER_ID,
   claudeCliAuthSchema,
   claudeCliRefresh,
+  COPILOT_PROVIDER_ID,
   configFromCatalog,
   discoverBifrostModels,
   discoverChatGptSubscriptionModels,
   discoverClaudeSubscriptionModels,
+  discoverCopilotModels,
   listProviders,
   type ModelConfig,
   minimalReasoning,
@@ -431,6 +433,59 @@ export function startCredentialCheck(
         }
 
         throw lastError;
+      } catch (err: unknown) {
+        settings.setCredentialCheck(id, {
+          ok: false,
+          message: err instanceof Error ? err.message : 'The check failed.',
+          fingerprint: probe.fingerprint,
+        });
+      }
+
+      ctx.broadcastSettings();
+    })();
+
+    return;
+  }
+
+  const copilotKey = probe.keys.model;
+
+  if (probe.config.providerId === COPILOT_PROVIDER_ID && copilotKey) {
+    // The catalog lists every Copilot model, but an account only gets some: test with one it can actually call.
+    void (async () => {
+      try {
+        const models = await discoverCopilotModels(
+          probe.config.baseURL ??
+            ctx.catalog[COPILOT_PROVIDER_ID]?.baseURL ??
+            '',
+          copilotKey,
+          ctx.catalog,
+        );
+
+        const model =
+          models.find(m => /haiku|mini|flash/i.test(m.id)) ?? models[0];
+
+        const config =
+          model &&
+          configFromCatalog(ctx.catalog, COPILOT_PROVIDER_ID, model.id);
+
+        if (!config) {
+          throw new Error(
+            'No GitHub Copilot chat models are available to this token.',
+          );
+        }
+
+        await testModelConnection(
+          resolveModel(
+            minimalReasoning({...config, baseURL: probe.config.baseURL}),
+            probe.keys,
+            {},
+          ),
+        );
+
+        settings.setCredentialCheck(id, {
+          ok: true,
+          fingerprint: probe.fingerprint,
+        });
       } catch (err: unknown) {
         settings.setCredentialCheck(id, {
           ok: false,

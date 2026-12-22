@@ -97,8 +97,13 @@ export function ProviderPage({
   const canDiscoverSubscription =
     c.authKind === 'claude-subscription' && c.hasKey && Boolean(local());
 
+  // Copilot's own model list says which models this account can call, so it's discovered like a gateway's.
+  const isCopilot = c.providerId === 'github-copilot' && c.hasKey;
+
   const [discovering, setDiscovering] = useState(
-    (isBifrost && c.hasKey && !!c.baseURL) || canDiscoverSubscription,
+    (isBifrost && c.hasKey && !!c.baseURL) ||
+      canDiscoverSubscription ||
+      isCopilot,
   );
 
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
@@ -110,7 +115,7 @@ export function ProviderPage({
   useEffect(() => {
     let cancelled = false;
 
-    if (isBifrost || canDiscoverSubscription) {
+    if (isBifrost || canDiscoverSubscription || isCopilot) {
       if (isBifrost && (!c.hasKey || !c.baseURL)) return;
 
       void (async () => {
@@ -152,13 +157,14 @@ export function ProviderPage({
     c.hasKey,
     isBifrost,
     canDiscoverSubscription,
+    isCopilot,
   ]);
 
   const refresh = () => {
     if (refreshing || discovering) return;
     setRefreshing(true);
 
-    if (isBifrost || canDiscoverSubscription) {
+    if (isBifrost || canDiscoverSubscription || isCopilot) {
       setDiscoveryError(null);
       void host
         .discoverCredentialModels(c.id)
@@ -524,7 +530,10 @@ export function ProviderPage({
         title="Models"
         actions={
           <>
-            {(catalog.length > 0 || isBifrost || canDiscoverSubscription) && (
+            {(catalog.length > 0 ||
+              isBifrost ||
+              canDiscoverSubscription ||
+              isCopilot) && (
               <>
                 {catalog.length > 0 && (
                   <div className="relative flex-1">

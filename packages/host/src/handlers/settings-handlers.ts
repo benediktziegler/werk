@@ -7,9 +7,11 @@ import {
   ClaudeCliError,
   claudeCliRefresh,
   claudeSignIn,
+  COPILOT_PROVIDER_ID,
   discoverBifrostModels,
   discoverChatGptSubscriptionModels,
   discoverClaudeSubscriptionModels,
+  discoverCopilotModels,
   inspectClaudeCliSession,
   listProviders,
   minimalReasoning,
@@ -551,6 +553,31 @@ export function settingsHandlers(
               : catalogModels);
 
         return models.map(
+          ({id, name, contextWindow, reasoning, cost, releaseDate, lab}) => ({
+            id,
+            name,
+            contextWindow,
+            reasoning,
+            cost,
+            releaseDate,
+            lab,
+          }),
+        );
+      }
+
+      if (target.providerId === COPILOT_PROVIDER_ID) {
+        if (!target.apiKey)
+          throw new Error('Set a GitHub Copilot token to discover models.');
+
+        await ctx.refreshCatalog();
+
+        return (
+          await discoverCopilotModels(
+            target.baseURL ?? ctx.catalog[COPILOT_PROVIDER_ID]?.baseURL ?? '',
+            target.apiKey,
+            ctx.catalog,
+          )
+        ).map(
           ({id, name, contextWindow, reasoning, cost, releaseDate, lab}) => ({
             id,
             name,

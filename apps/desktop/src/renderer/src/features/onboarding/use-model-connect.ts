@@ -571,7 +571,7 @@ export function useModelConnect({
       }
 
       const models =
-        provider === BIFROST
+        provider === BIFROST || provider === 'github-copilot'
           ? await host.discoverCredentialModels(credential.id)
           : ((await host.getCatalog()).find(p => p.id === provider)?.models ??
             []);

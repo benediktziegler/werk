@@ -81,6 +81,33 @@ for (const [statusCode, message] of [
   });
 }
 
+test("connection tests show a provider's short plain-text reason, but never an HTML page", async () => {
+  for (const [responseBody, expected] of [
+    [
+      'checking third-party user token: bad request: Personal Access Tokens are not supported for this endpoint',
+      /Personal Access Tokens are not supported/,
+    ],
+    [
+      '<html><body>Bad Gateway</body></html>',
+      /The provider refused the request \(HTTP 400\)\.$/,
+    ],
+  ] as const) {
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => {
+        throw new APICallError({
+          message: 'Bad Request',
+          url: 'https://provider.test',
+          requestBodyValues: {},
+          statusCode: 400,
+          responseBody,
+        });
+      },
+    });
+
+    await assert.rejects(testModelConnection({model}), expected);
+  }
+});
+
 test('connection tests show timeouts on the card rather than raw abort errors', async () => {
   const model = new MockLanguageModelV4({doGenerate: async () => response});
   await assert.rejects(
