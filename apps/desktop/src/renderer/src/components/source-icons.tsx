@@ -8,7 +8,8 @@ export type IconSource =
   | 'linear'
   | 'github'
   | 'notion'
-  | 'gmail';
+  | 'gmail'
+  | 'jira';
 
 export function SourceIcon({
   source,
@@ -170,6 +171,24 @@ export function SourceIcon({
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+        </svg>
+      );
+    case 'jira':
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 16 16"
+          fill="none"
+          className={className}
+        >
+          <path
+            d="M8 1.5 14.5 8 8 14.5 1.5 8 8 1.5Z"
+            stroke="#2684FF"
+            strokeWidth="1.35"
+            strokeLinejoin="round"
+          />
+          <path d="M8 5 11 8 8 11 5 8 8 5Z" fill="#2684FF" />
         </svg>
       );
     case 'gmail':

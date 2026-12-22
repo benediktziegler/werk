@@ -865,7 +865,11 @@ const remindersAdapter: TodoAdapter = {
   },
 };
 
-export const TODO_ADAPTERS: Record<TodoSourceId, TodoAdapter> = {
+/** Every source but Jira, which talks to its REST API directly (see `jira.ts`). */
+export const TODO_ADAPTERS: Record<
+  Exclude<TodoSourceId, 'jira'>,
+  TodoAdapter
+> = {
   local: localAdapter,
   todoist: todoistAdapter,
   reminders: remindersAdapter,

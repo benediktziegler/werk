@@ -214,7 +214,7 @@ export const FEATURE_FLAGS: Record<
   todos: {
     label: 'Tasks',
     description:
-      'Track personal tasks and synced items from Todoist, Linear, Apple Reminders, GitHub, Notion, and Gmail, and hand them off to n8n Werk threads.',
+      'Track personal tasks and synced items from Todoist, Linear, Apple Reminders, GitHub, Notion, Gmail, and Jira, and hand them off to n8n Werk threads.',
   },
   voiceControl: {
     label: 'Voice control',

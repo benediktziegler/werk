@@ -21,8 +21,13 @@ import {JsonDoc} from '../data/json-doc';
 import {parseIssueRef} from '../issues/issue-link';
 import {sandboxMounts} from '../sources';
 import {threadOwnSettings} from '../threads/thread-defaults';
-import {type RemoteTodoRecord, TODO_ADAPTERS} from './adapters';
+import {
+  type RemoteTodoRecord,
+  TODO_ADAPTERS,
+  type TodoAdapter,
+} from './adapters';
 import {ALL_SOURCE_IDS, SOURCE_META} from './capabilities';
+import {JIRA_TOKEN_SECRET, jiraSecretName, jiraTodoAdapter} from './jira';
 
 interface LocalTodoRecord {
   id: string;
@@ -105,8 +110,17 @@ export class TodoService {
   private readonly runtime = new Map<TodoSourceId, SourceRuntimeState>();
   private syncing = false;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly adapters: Record<TodoSourceId, TodoAdapter>;
 
   constructor(private readonly ctx: AppContext) {
+    this.adapters = {
+      ...TODO_ADAPTERS,
+      jira: jiraTodoAdapter({
+        fetch: (...args) => globalThis.fetch(...args),
+        secret: name => ctx.settings.mcpSecrets.get(name),
+      }),
+    };
+
     this.doc = new JsonDoc<TodosDoc>(
       ctx.storage.documents,
       'todos.json',
@@ -328,16 +342,21 @@ export class TodoService {
     return ALL_SOURCE_IDS.map(id => {
       const meta = SOURCE_META[id];
       const config = this.sourceConfig(id);
-      const adapter = TODO_ADAPTERS[id];
+      const adapter = this.adapters[id];
       const rt = this.runtime.get(id);
       const liveState = this.ctx.mcpService
         ? adapter.connectionState(this.ctx.mcpService, config)
         : 'disconnected';
 
+      // A REST source (no MCP server) only learns that Jira rejected its credentials by syncing.
+      const failed =
+        rt?.connectionState === 'error' ||
+        (!meta.mcpServer && rt?.connectionState === 'needs-auth')
+          ? rt.connectionState
+          : undefined;
+
       const connectionState =
-        rt?.connectionState === 'error' && liveState === 'connected'
-          ? 'error'
-          : liveState;
+        failed && liveState === 'connected' ? failed : liveState;
 
       return {
         id,
@@ -349,6 +368,9 @@ export class TodoService {
         mcpServer: meta.mcpServer,
         lastSyncedAt: rt?.lastSyncedAt,
         error: rt?.error,
+        ...(rt?.lastSyncedAt !== undefined && !rt.error
+          ? {itemCount: this.data.remoteCache[id]?.length ?? 0}
+          : {}),
         config,
         capabilities: meta.capabilities,
       };
@@ -445,7 +467,7 @@ export class TodoService {
       const cfg = this.sourceConfig(id);
       if (!cfg.enabled) return false;
       const state = this.ctx.mcpService
-        ? TODO_ADAPTERS[id].connectionState(this.ctx.mcpService, cfg)
+        ? this.adapters[id].connectionState(this.ctx.mcpService, cfg)
         : 'disconnected';
 
       return state === 'connected';
@@ -472,7 +494,7 @@ export class TodoService {
         targets.map(async id => {
           if (id === 'local') return;
           const config = this.sourceConfig(id);
-          const adapter = TODO_ADAPTERS[id];
+          const adapter = this.adapters[id];
           const liveState = this.ctx.mcpService
             ? adapter.connectionState(this.ctx.mcpService, config)
             : 'disconnected';
@@ -550,7 +572,7 @@ export class TodoService {
       await this.save();
       created = this.buildLocalItem(rec);
     } else {
-      const adapter = TODO_ADAPTERS[source];
+      const adapter = this.adapters[source];
       const config = this.sourceConfig(source);
 
       if (!adapter.create) {
@@ -655,7 +677,7 @@ export class TodoService {
       (input.plannedFor !== undefined && caps.syncsWhen);
 
     if (needsRemoteWrite) {
-      const adapter = TODO_ADAPTERS[parsed.source];
+      const adapter = this.adapters[parsed.source];
       const config = this.sourceConfig(parsed.source);
 
       if (adapter.update) {
@@ -723,7 +745,7 @@ export class TodoService {
     if (idx < 0) throw new Error(`Task not found: ${id}`);
 
     const rec = cache[idx]!;
-    const adapter = TODO_ADAPTERS[parsed.source];
+    const adapter = this.adapters[parsed.source];
 
     if (adapter.remove) {
       await adapter.remove(
@@ -988,7 +1010,7 @@ export class TodoService {
 
     if (!rec) return {ok: false, error: 'Task not found.'};
 
-    const adapter = TODO_ADAPTERS[parsed.source];
+    const adapter = this.adapters[parsed.source];
 
     if (!adapter.postComment) {
       return {
@@ -1003,6 +1025,84 @@ export class TodoService {
       rec,
       body,
     );
+  }
+
+  /** Saves the Jira API token in the encrypted secret store, or deletes it for null/empty. Returns whether one is saved. */
+  private saveJiraToken(token: string | null): boolean {
+    const secrets = this.ctx.settings.mcpSecrets;
+
+    if (!token) {
+      secrets.set?.(JIRA_TOKEN_SECRET, null);
+
+      return false;
+    }
+
+    if (!secrets.set) throw new Error('This host cannot save secrets.');
+    secrets.set(JIRA_TOKEN_SECRET, token);
+
+    return true;
+  }
+
+  /**
+   * Keeps secret header values out of the config: each goes to the encrypted secret store, the config keeps only the
+   * header's name. A secret header sent without a value keeps the saved one; dropped ones are deleted.
+   */
+  private saveJiraHeaders(
+    current: TodoSourceConfig,
+    headers: NonNullable<TodoSourceUpdateInput['headers']>,
+  ): NonNullable<TodoSourceConfig['headers']> {
+    const secrets = this.ctx.settings.mcpSecrets;
+    const names = headers.map(h => h.name.toLowerCase());
+    if (new Set(names).size !== names.length)
+      throw new Error('Each header can be set only once.');
+
+    if (headers.some(h => h.secret && h.value) && !secrets.set)
+      throw new Error('This host cannot save secrets.');
+
+    const kept = new Set(
+      headers.filter(h => h.secret).map(h => jiraSecretName(h.name)),
+    );
+
+    for (const old of current.headers ?? []) {
+      const name = jiraSecretName(old.name);
+      if (old.secret && !kept.has(name)) secrets.set?.(name, null);
+    }
+
+    return headers.map(h => {
+      if (!h.secret) return {name: h.name, value: h.value ?? ''};
+      if (h.value) secrets.set?.(jiraSecretName(h.name), h.value);
+
+      return {name: h.name, secret: true};
+    });
+  }
+
+  /** Applies Jira's API settings to `next`; returns whether any were given. */
+  private applyApiSettings(
+    input: TodoSourceUpdateInput,
+    current: TodoSourceConfig,
+    next: TodoSourceConfig,
+  ): boolean {
+    if (
+      input.apiUrl === undefined &&
+      input.siteUrl === undefined &&
+      input.username === undefined &&
+      input.token === undefined &&
+      input.headers === undefined
+    )
+      return false;
+
+    if (input.id !== 'jira')
+      throw new Error(`${SOURCE_META[input.id].label} has no API settings.`);
+    if (input.apiUrl !== undefined) next.apiUrl = input.apiUrl ?? undefined;
+    if (input.siteUrl !== undefined) next.siteUrl = input.siteUrl ?? undefined;
+    if (input.username !== undefined)
+      next.username = input.username?.trim() || undefined;
+    if (input.token !== undefined)
+      next.hasToken = this.saveJiraToken(input.token);
+    if (input.headers)
+      next.headers = this.saveJiraHeaders(current, input.headers);
+
+    return true;
   }
 
   async updateSource(input: TodoSourceUpdateInput): Promise<TodoSourceStatus> {
@@ -1022,13 +1122,17 @@ export class TodoService {
         : {}),
     };
 
+    const apiChanged = this.applyApiSettings(input, current, next);
+
     this.data.sources[input.id] = next;
+    // The last check was for the old settings.
+    if (apiChanged) this.runtime.delete(input.id);
     await this.save();
     this.emitChanged();
 
-    if (input.enabled && input.id !== 'local') {
-      void this.sync(input.id);
-    }
+    // New API settings are checked right away, even while the source is off, so the dialog can say whether they work.
+    if (apiChanged) await this.sync(input.id);
+    else if (input.enabled && input.id !== 'local') void this.sync(input.id);
 
     return this.buildSourceStatuses().find(s => s.id === input.id)!;
   }

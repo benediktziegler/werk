@@ -74,6 +74,7 @@ function makeMockCtx() {
   let nextThreadNum = 1;
 
   let todosEnabled = true;
+  const secrets = new Map<string, string>();
 
   const ctx = {
     storage,
@@ -214,6 +215,14 @@ function makeMockCtx() {
       invalidate() {},
     },
     settings: {
+      mcpSecrets: {
+        names: () => [...secrets.keys()],
+        get: (name: string) => secrets.get(name),
+        set(name: string, value: string | null) {
+          if (value) secrets.set(name, value);
+          else secrets.delete(name);
+        },
+      },
       featureFlag(id: string) {
         if (id === 'projects') return true;
 
@@ -247,6 +256,7 @@ function makeMockCtx() {
     threadStatuses,
     threadEvents,
     mcpCalls,
+    secrets,
     setTodosEnabled(on: boolean) {
       todosEnabled = on;
     },
@@ -638,5 +648,253 @@ describe('TodoService', () => {
     setTodosEnabled(true);
     const snap = await handlers.todosSnapshot();
     assert.equal(snap.tasks.length, 0);
+  });
+});
+
+describe('TodoService Jira source', () => {
+  it('keeps secret header values out of the config and syncs with them', async t => {
+    const {ctx, secrets} = makeMockCtx();
+    const svc = new TodoService(ctx);
+    await svc.open();
+
+    const sent: Array<{url: string; init: RequestInit}> = [];
+
+    t.mock.method(
+      globalThis,
+      'fetch',
+      async (url: string, init: RequestInit) => {
+        sent.push({url, init});
+
+        return new Response(
+          JSON.stringify({
+            issues: [
+              {
+                id: '10001',
+                key: 'ARTCONXSFE-1',
+                fields: {
+                  summary: 'Wire the gateway',
+                  status: {
+                    id: '3',
+                    name: 'In Progress',
+                    statusCategory: {key: 'indeterminate'},
+                  },
+                },
+              },
+            ],
+          }),
+          {status: 200},
+        );
+      },
+    );
+
+    const status = await svc.updateSource({
+      id: 'jira',
+      enabled: true,
+      apiUrl: 'https://gw.example.com/jira/rest/api/3',
+      siteUrl: 'https://acme.atlassian.net',
+      headers: [
+        {name: 'Authorization', value: 'Basic c2VjcmV0', secret: true},
+        {name: 'user-key', value: 'sub-key', secret: true},
+        {name: 'X-Team', value: 'ci'},
+      ],
+    });
+
+    assert.deepEqual(status.config.headers, [
+      {name: 'Authorization', secret: true},
+      {name: 'user-key', secret: true},
+      {name: 'X-Team', value: 'ci'},
+    ]);
+
+    assert.equal(JSON.stringify(status).includes('c2VjcmV0'), false);
+    assert.equal(
+      secrets.get('JIRA_TASKS_HEADER_AUTHORIZATION'),
+      'Basic c2VjcmV0',
+    );
+
+    assert.equal(secrets.get('JIRA_TASKS_HEADER_USER_KEY'), 'sub-key');
+    assert.equal(status.connectionState, 'connected');
+
+    // Enabling the source starts a sync; wait for it to land.
+    let snap = svc.snapshot();
+
+    for (
+      let i = 0;
+      i < 50 && !snap.tasks.some(task => task.source === 'jira');
+      i++
+    ) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      snap = svc.snapshot();
+    }
+
+    assert.equal(
+      sent[0]?.url,
+      'https://gw.example.com/jira/rest/api/3/search/jql',
+    );
+
+    assert.deepEqual(
+      {...(sent[0]?.init.headers as Record<string, string>)},
+      {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: 'Basic c2VjcmV0',
+        'user-key': 'sub-key',
+        'X-Team': 'ci',
+      },
+    );
+
+    const issue = snap.tasks.find(task => task.source === 'jira');
+    assert.equal(issue?.key, 'ARTCONXSFE-1');
+    assert.equal(issue?.url, 'https://acme.atlassian.net/browse/ARTCONXSFE-1');
+    assert.equal(issue?.remoteStatus?.type, 'started');
+
+    // A secret sent without a value keeps the saved one; a dropped secret header is deleted.
+    await svc.updateSource({
+      id: 'jira',
+      headers: [{name: 'Authorization', secret: true}],
+    });
+
+    assert.equal(
+      secrets.get('JIRA_TASKS_HEADER_AUTHORIZATION'),
+      'Basic c2VjcmV0',
+    );
+
+    assert.equal(secrets.has('JIRA_TASKS_HEADER_USER_KEY'), false);
+  });
+
+  it('saves the API token as a secret and builds Basic auth from it', async t => {
+    const {ctx, secrets} = makeMockCtx();
+    const svc = new TodoService(ctx);
+    await svc.open();
+
+    const sent: Array<Record<string, string>> = [];
+
+    t.mock.method(
+      globalThis,
+      'fetch',
+      async (_url: string, init: RequestInit) => {
+        sent.push({...(init.headers as Record<string, string>)});
+
+        return new Response(JSON.stringify({issues: []}), {status: 200});
+      },
+    );
+
+    const status = await svc.updateSource({
+      id: 'jira',
+      apiUrl: 'https://acme.atlassian.net/rest/api/3',
+      username: ' me@acme.com ',
+      token: 'tok123',
+    });
+
+    assert.equal(status.config.username, 'me@acme.com');
+    assert.equal(status.config.hasToken, true);
+    assert.equal(JSON.stringify(status).includes('tok123'), false);
+    assert.equal(secrets.get('JIRA_TASKS_TOKEN'), 'tok123');
+    assert.equal(status.connectionState, 'connected');
+
+    await svc.sync('jira');
+    assert.equal(
+      sent[0]?.Authorization,
+      `Basic ${Buffer.from('me@acme.com:tok123').toString('base64')}`,
+    );
+
+    // Leaving the token out keeps it; null removes it.
+    const kept = await svc.updateSource({id: 'jira', username: 'me@acme.com'});
+    assert.equal(kept.config.hasToken, true);
+    assert.equal(secrets.get('JIRA_TASKS_TOKEN'), 'tok123');
+
+    const removed = await svc.updateSource({id: 'jira', token: null});
+    assert.equal(removed.config.hasToken, false);
+    assert.equal(secrets.has('JIRA_TASKS_TOKEN'), false);
+  });
+
+  it('checks new settings right away and shows what Jira said', async t => {
+    const {ctx} = makeMockCtx();
+    const svc = new TodoService(ctx);
+    await svc.open();
+
+    let answer = new Response('Unauthorized', {status: 401});
+    let calls = 0;
+
+    t.mock.method(globalThis, 'fetch', async () => {
+      calls++;
+
+      return answer;
+    });
+
+    // Off, but saving the API settings still asks Jira.
+    const denied = await svc.updateSource({
+      id: 'jira',
+      apiUrl: 'https://acme.atlassian.net/rest/api/3',
+      username: 'me@acme.com',
+      token: 'wrong',
+    });
+
+    assert.equal(calls, 1);
+    assert.equal(denied.config.enabled, false);
+    assert.equal(denied.connectionState, 'needs-auth');
+    assert.equal(denied.connected, false);
+    assert.match(denied.error ?? '', /401/);
+    assert.equal(denied.itemCount, undefined);
+
+    answer = new Response(
+      JSON.stringify({
+        issues: [
+          {id: '1', key: 'A-1', fields: {summary: 'One'}},
+          {id: '2', key: 'A-2', fields: {summary: 'Two'}},
+        ],
+      }),
+      {status: 200},
+    );
+
+    const fixed = await svc.updateSource({id: 'jira', token: 'right'});
+    assert.equal(fixed.connectionState, 'connected');
+    assert.equal(fixed.error, undefined);
+    assert.equal(fixed.itemCount, 2);
+
+    // Off: checked, but not shown in Tasks yet.
+    assert.equal(
+      svc.snapshot().tasks.filter(x => x.source === 'jira').length,
+      0,
+    );
+
+    // Changing an unrelated option doesn't call Jira again.
+    await svc.updateSource({id: 'jira', scope: 'project = A'});
+    assert.equal(calls, 2);
+  });
+
+  it('needs sign-in while a secret header has no saved value', async () => {
+    const {ctx} = makeMockCtx();
+    const svc = new TodoService(ctx);
+    await svc.open();
+
+    const status = await svc.updateSource({
+      id: 'jira',
+      apiUrl: 'https://acme.atlassian.net/rest/api/3',
+      headers: [{name: 'Authorization', secret: true}],
+    });
+
+    assert.equal(status.connectionState, 'needs-auth');
+  });
+
+  it('refuses API settings for other sources and duplicate headers', async () => {
+    const {ctx} = makeMockCtx();
+    const svc = new TodoService(ctx);
+    await svc.open();
+
+    await assert.rejects(
+      svc.updateSource({id: 'linear', apiUrl: 'https://example.com'}),
+      /no API settings/,
+    );
+
+    await assert.rejects(
+      svc.updateSource({
+        id: 'jira',
+        headers: [
+          {name: 'X-A', value: '1'},
+          {name: 'x-a', value: '2'},
+        ],
+      }),
+      /only once/,
+    );
   });
 });

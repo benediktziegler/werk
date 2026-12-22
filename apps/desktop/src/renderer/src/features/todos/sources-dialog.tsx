@@ -37,6 +37,288 @@ function SettingRow({
   );
 }
 
+/** What the last check against Jira said: issues found, or Jira's own error. */
+function JiraCheck({src}: {src: TodoSourceStatus}) {
+  if (!src.config.apiUrl) return null;
+
+  if (src.error) {
+    return <output className="text-[11px] text-rose-400">{src.error}</output>;
+  }
+
+  if (src.itemCount === undefined) return null;
+
+  const found =
+    src.itemCount === 1 ? 'Found 1 issue' : `Found ${src.itemCount} issues`;
+
+  return (
+    <output className="text-[11px] text-emerald-400">
+      Jira accepted the sign-in. {found}.{' '}
+      <span className="text-muted-soft">
+        {src.config.enabled
+          ? 'Issues without a due date are under All and Jira, not Today or This week.'
+          : 'Turn the source on to show them in Tasks.'}
+      </span>
+    </output>
+  );
+}
+
+const fieldClass =
+  'rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] text-ink outline-none focus:border-cta';
+
+interface HeaderRow {
+  name: string;
+  value: string;
+  secret: boolean;
+  /** A secret whose value is already saved; an empty value keeps it. */
+  saved: boolean;
+}
+
+/**
+ * Jira is read through its REST API: the API URL (Jira Cloud or a gateway in front of it), where issue links point,
+ * the JQL, and extra headers. A secret header's value goes to the encrypted secret store and is never shown again.
+ */
+function JiraSettings({
+  src,
+  onUpdateSource,
+}: {
+  src: TodoSourceStatus;
+  onUpdateSource: (input: TodoSourceUpdateInput) => Promise<TodoSourceStatus>;
+}) {
+  const [apiUrl, setApiUrl] = useState(src.config.apiUrl ?? '');
+  const [siteUrl, setSiteUrl] = useState(src.config.siteUrl ?? '');
+  const [username, setUsername] = useState(src.config.username ?? '');
+  const [token, setToken] = useState('');
+  const [hasToken, setHasToken] = useState(Boolean(src.config.hasToken));
+  /** The saved token is removed on the next save. */
+  const [dropToken, setDropToken] = useState(false);
+  const [jql, setJql] = useState(
+    src.config.scope === 'assigned-to-me' ? '' : (src.config.scope ?? ''),
+  );
+
+  const [rows, setRows] = useState<HeaderRow[]>(() =>
+    (src.config.headers ?? []).map(h => ({
+      name: h.name,
+      value: h.secret ? '' : (h.value ?? ''),
+      secret: Boolean(h.secret),
+      saved: Boolean(h.secret),
+    })),
+  );
+
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const setRow = (i: number, patch: Partial<HeaderRow>) =>
+    setRows(rs => rs.map((r, j) => (j === i ? {...r, ...patch} : r)));
+
+  /** A typed token replaces the saved one, Remove deletes it, and an empty field keeps it. */
+  const tokenUpdate = (): Pick<TodoSourceUpdateInput, 'token'> => {
+    if (token) return {token};
+    if (dropToken) return {token: null};
+
+    return {};
+  };
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+
+    try {
+      const next = await onUpdateSource({
+        id: 'jira',
+        apiUrl: apiUrl.trim() || null,
+        siteUrl: siteUrl.trim() || null,
+        username: username.trim() || null,
+        ...tokenUpdate(),
+        scope: jql.trim() || 'assigned-to-me',
+        headers: rows
+          .filter(r => r.name.trim())
+          .map(r => ({
+            name: r.name.trim(),
+            secret: r.secret,
+            ...(r.value ? {value: r.value} : {}),
+          })),
+      });
+
+      setToken('');
+      setDropToken(false);
+      setHasToken(Boolean(next.config.hasToken));
+      setRows(
+        (next.config.headers ?? []).map(h => ({
+          name: h.name,
+          value: h.secret ? '' : (h.value ?? ''),
+          secret: Boolean(h.secret),
+          saved: Boolean(h.secret),
+        })),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-1">
+      <SettingRow
+        label="API URL"
+        hint="Jira REST API, or a gateway in front of it"
+      >
+        <input
+          type="url"
+          aria-label="Jira API URL"
+          value={apiUrl}
+          onChange={e => setApiUrl(e.target.value)}
+          placeholder="https://acme.atlassian.net/rest/api/3"
+          className={`w-72 ${fieldClass}`}
+        />
+      </SettingRow>
+      <SettingRow label="Site URL" hint="Where issue links open; optional">
+        <input
+          type="url"
+          aria-label="Jira site URL"
+          value={siteUrl}
+          onChange={e => setSiteUrl(e.target.value)}
+          placeholder="https://acme.atlassian.net"
+          className={`w-72 ${fieldClass}`}
+        />
+      </SettingRow>
+      <SettingRow
+        label="Issues to include"
+        hint="A JQL query; blank for my open issues"
+      >
+        <input
+          type="text"
+          aria-label="Jira JQL"
+          value={jql}
+          onChange={e => setJql(e.target.value)}
+          placeholder="assignee = currentUser()"
+          className={`w-72 ${fieldClass}`}
+        />
+      </SettingRow>
+
+      <SettingRow
+        label="Email or username"
+        hint="With a token: Basic auth (Jira Cloud). Blank: Bearer token"
+      >
+        <input
+          type="text"
+          aria-label="Jira email or username"
+          value={username}
+          onChange={e => setUsername(e.target.value)}
+          placeholder="you@company.com"
+          autoComplete="off"
+          className={`w-72 ${fieldClass}`}
+        />
+      </SettingRow>
+      <SettingRow
+        label="API token"
+        hint="Stored encrypted and never shown again"
+      >
+        <div className="flex w-72 items-center gap-1.5">
+          <input
+            type="password"
+            aria-label="Jira API token"
+            value={token}
+            onChange={e => {
+              setToken(e.target.value);
+              setDropToken(false);
+            }}
+            placeholder={
+              hasToken && !dropToken ? 'Saved, type to replace' : 'API token'
+            }
+            autoComplete="off"
+            className={`min-w-0 flex-1 ${fieldClass}`}
+          />
+          {hasToken && !dropToken && (
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label="Remove Jira API token"
+              onClick={() => {
+                setToken('');
+                setDropToken(true);
+              }}
+            >
+              Remove
+            </Button>
+          )}
+        </div>
+      </SettingRow>
+
+      <div className="py-1.5">
+        <div className="text-[12px] font-medium text-ink">Headers</div>
+        <div className="mb-1.5 text-[11px] text-muted-soft">
+          Extra headers sent with every request, e.g. a gateway key. One named
+          Authorization replaces the token's. Secret values are stored encrypted
+          and never shown again.
+        </div>
+        <div className="space-y-1.5">
+          {rows.map((row, i) => (
+            <div key={i} className="flex items-center gap-1.5">
+              <input
+                type="text"
+                aria-label={`Header ${i + 1} name`}
+                value={row.name}
+                onChange={e => setRow(i, {name: e.target.value})}
+                placeholder="Authorization"
+                className={`w-36 ${fieldClass}`}
+              />
+              <input
+                type={row.secret ? 'password' : 'text'}
+                aria-label={`Header ${i + 1} value`}
+                value={row.value}
+                onChange={e => setRow(i, {value: e.target.value})}
+                placeholder={row.saved ? 'Saved, type to replace' : 'Value'}
+                autoComplete="off"
+                className={`min-w-0 flex-1 ${fieldClass}`}
+              />
+              <label className="flex shrink-0 items-center gap-1 text-[11px] text-muted-ink">
+                <input
+                  type="checkbox"
+                  checked={row.secret}
+                  onChange={e =>
+                    setRow(i, {secret: e.target.checked, saved: false})
+                  }
+                />
+                Secret
+              </label>
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-label={`Remove header ${i + 1}`}
+                onClick={() => setRows(rs => rs.filter((_, j) => j !== i))}
+              >
+                Remove
+              </Button>
+            </div>
+          ))}
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() =>
+              setRows(rs => [
+                ...rs,
+                {name: '', value: '', secret: false, saved: false},
+              ])
+            }
+          >
+            Add header
+          </Button>
+        </div>
+      </div>
+
+      {error && <div className="text-[11px] text-rose-400">{error}</div>}
+      {!error && <JiraCheck src={src} />}
+
+      <div className="flex justify-end pt-1">
+        <Button size="xs" onClick={() => void save()} disabled={saving}>
+          {saving ? 'Saving…' : 'Save Jira settings'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function Segmented({
   options,
   value,
@@ -115,6 +397,10 @@ function sourceSubtitle(src: TodoSourceStatus): string {
       return 'Shows pages from your Notion workspace and updates status.';
     case 'gmail':
       return 'Triage starred threads and save reply drafts from n8n Werk.';
+    case 'jira':
+      return src.config.apiUrl
+        ? 'Brings your Jira issues into Tasks. Read-only.'
+        : 'Open Options to set the Jira API URL and headers.';
   }
 }
 
@@ -226,7 +512,7 @@ export function SourcesDialog({
                         </Button>
                       )}
 
-                    {!isLocal && src.connected && (
+                    {!isLocal && (src.connected || src.id === 'jira') && (
                       <Button
                         size="xs"
                         variant="ghost"
@@ -374,6 +660,10 @@ export function SourcesDialog({
                           }
                         />
                       </SettingRow>
+                    )}
+
+                    {src.id === 'jira' && (
+                      <JiraSettings src={src} onUpdateSource={onUpdateSource} />
                     )}
 
                     {src.id === 'reminders' && (

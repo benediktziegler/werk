@@ -171,6 +171,25 @@ export const SOURCE_META: Record<
       commentMode: 'manual',
     },
   },
+  jira: {
+    label: 'Jira',
+    capabilities: {
+      archetype: 'tracker',
+      completionMode: 'dismiss',
+      syncsWhen: false,
+      editableFields: {title: false, notes: false},
+      canCreate: false,
+      canDelete: false,
+      commentPolicy: 'none',
+      checklistMode: 'local-only',
+    },
+    defaultConfig: {
+      id: 'jira',
+      enabled: false,
+      scope: 'assigned-to-me',
+      headers: [],
+    },
+  },
 };
 
 export const ALL_SOURCE_IDS: readonly TodoSourceId[] = [
@@ -181,4 +200,5 @@ export const ALL_SOURCE_IDS: readonly TodoSourceId[] = [
   'github',
   'notion',
   'gmail',
+  'jira',
 ];

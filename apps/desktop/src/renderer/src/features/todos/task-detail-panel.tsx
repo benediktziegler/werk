@@ -36,6 +36,7 @@ const SOURCE_LABELS: Record<TodoSourceId, string> = {
   github: 'GitHub',
   reminders: 'Reminders',
   gmail: 'Gmail',
+  jira: 'Jira',
 };
 
 const THREAD_STATE_LABEL: Record<
