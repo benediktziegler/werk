@@ -1,4 +1,4 @@
-import {BIFROST_PROVIDER_ID} from '@n8n-werk/core';
+import {BIFROST_PROVIDER_ID, COPILOT_PROVIDER_ID} from '@n8n-werk/core';
 
 import {AppContext} from './app-context';
 import {fileStorage} from './data/file-storage';
@@ -246,10 +246,13 @@ export async function createHost({
   context.cloudChanged();
   const handlers = hostHandlers(context);
 
-  // Show cached routes at once. Refresh their metadata before checking the gateway.
+  // Show cached routes at once. Refresh their metadata before checking the gateway. A Copilot plan can change too.
   const refreshGateways = () => {
     for (const c of settings.credentials)
-      if (c.providerId === BIFROST_PROVIDER_ID)
+      if (
+        c.providerId === BIFROST_PROVIDER_ID ||
+        c.providerId === COPILOT_PROVIDER_ID
+      )
         startCredentialCheck(context, c.id);
   };
 

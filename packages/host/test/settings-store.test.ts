@@ -335,6 +335,99 @@ test('Bifrost supplies only models discovered with the current key', async t => 
   await store.flush();
 });
 
+test('a Copilot token offers only the models its plan has once checked', async t => {
+  const {SettingsStore, catalog: base} = await load();
+  const folder = mkdtempSync(path.join(tmpdir(), 'loop-copilot-'));
+  t.after(() => rmSync(folder, {recursive: true, force: true}));
+
+  // Copilot's catalog lists every model Copilot has, whatever a plan includes; luna is OpenAI's default small model.
+  const like = (providerId: string, modelId: string, id: string) => {
+    const m = base[providerId]?.models.find(x => x.id === modelId);
+    assert.ok(m, `${providerId}/${modelId} in the snapshot`);
+
+    return {...m, id};
+  };
+
+  const luna = like('openai', 'gpt-6-luna', 'gpt-6-luna');
+  const haiku = like('anthropic', 'claude-haiku-5-5', 'claude-haiku-5.5');
+  const opus = like('anthropic', 'claude-opus-5-5', 'claude-opus-5.5');
+  const catalog = {
+    ...base,
+    'github-copilot': {
+      id: 'github-copilot',
+      name: 'GitHub Copilot',
+      adapter: 'openai-compatible' as const,
+      env: ['COPILOT_GITHUB_TOKEN'],
+      baseURL: 'https://api.githubcopilot.com',
+      models: [luna, haiku, opus],
+    },
+  };
+
+  const providers = (await import('@n8n-werk/core')).listProviders(catalog);
+  const store = await SettingsStore.open(testEnv(folder));
+  store.setCatalog(catalog);
+  const id = store.addCredential(
+    {name: '', providerId: 'github-copilot', apiKey: 'gho_first'},
+    providers,
+  );
+
+  const offered = () =>
+    store.models
+      .filter(m => m.providerId === 'github-copilot')
+      .map(m => m.modelId)
+      .sort();
+
+  // Before any check, the whole catalog, as before.
+  assert.deepEqual(offered(), [
+    'claude-haiku-5.5',
+    'claude-opus-5.5',
+    'gpt-6-luna',
+  ]);
+  store.update({smallModelId: 'github-copilot/gpt-6-luna'});
+
+  const fingerprint = store.credentialDiscoveryTarget(id)?.fingerprint;
+  assert.ok(fingerprint);
+  store.setCredentialCheck(id, {ok: true, fingerprint, models: [haiku, opus]});
+  assert.deepEqual(offered(), ['claude-haiku-5.5', 'claude-opus-5.5']);
+  // The picked small model left the plan: it isn't used, so quick jobs and memory fall back to one that works.
+  assert.equal(store.smallModel, undefined);
+  assert.equal(store.model('github-copilot/gpt-6-luna'), undefined);
+
+  const {resolveMemoryModel} = await import('@n8n-werk/core');
+  const thread = store.connection('github-copilot/claude-opus-5.5');
+  assert.ok(thread);
+  const memory = resolveMemoryModel(
+    {
+      observerModel: store.observerModel,
+      smallModel: store.smallModel,
+      models: store.models,
+      connection: mid => store.connection(mid),
+    },
+    catalog,
+    thread,
+    {},
+    config => ({model: config.id as never}),
+  );
+
+  assert.notEqual(memory?.id, 'github-copilot/gpt-6-luna');
+
+  // A failed check keeps the last list; the plan's models stay usable while Copilot is unreachable.
+  store.setCredentialCheck(id, {ok: false, fingerprint, message: 'Offline'});
+  assert.deepEqual(offered(), ['claude-haiku-5.5', 'claude-opus-5.5']);
+
+  // It survives a restart.
+  await store.flush();
+  const reopened = await SettingsStore.open(testEnv(folder));
+  reopened.setCatalog(catalog);
+  assert.equal(reopened.model('github-copilot/gpt-6-luna'), undefined);
+  assert.ok(reopened.model('github-copilot/claude-haiku-5.5'));
+
+  // Another token may be on another plan: the whole catalog again until it's checked.
+  reopened.updateCredential(id, {apiKey: 'gho_second'});
+  assert.ok(reopened.model('github-copilot/gpt-6-luna'));
+  await reopened.flush();
+});
+
 test('multiple keys share a catalog and a custom endpoint keeps its own route', async t => {
   const {SettingsStore, catalog, providers} = await load();
   const folder = mkdtempSync(path.join(tmpdir(), 'loop-endpoints-'));

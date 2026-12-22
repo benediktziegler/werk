@@ -15,6 +15,7 @@ import {
   configFromBifrostModel,
   configFromCatalog,
   configFromCustom,
+  COPILOT_PROVIDER_ID,
   DEFAULT_MODELS,
   findApiKey,
   HARNESS_DEFAULTS,
@@ -138,7 +139,10 @@ interface StoredCredential {
   hostId?: string;
   /** Versions 1 to 3 kept the key here; moved to `auth.json` by the version 4 migration. */
   apiKey?: string;
-  /** Bifrost routes from the last successful check of this key. Other metadata comes from the current catalog. */
+  /**
+   * Bifrost routes, or the GitHub Copilot models this token's plan offers, from the last successful check of this key.
+   * Other metadata comes from the current catalog. Copilot without a list yet (never checked) offers its whole catalog.
+   */
   gatewayModelIds?: string[];
   /** Models offered by a Claude subscription from the last successful CLI discovery. */
   subscriptionModelIds?: string[];
@@ -784,6 +788,12 @@ export class SettingsStore {
     const provider = this.catalog[c.providerId];
     if (provider?.adapter !== c.adapter) return [];
 
+    // A Copilot plan offers only some of the models Copilot has; once a check found which, the rest aren't offered.
+    if (c.providerId === COPILOT_PROVIDER_ID && c.gatewayModelIds)
+      return provider.models
+        .filter(m => c.gatewayModelIds?.includes(m.id))
+        .map(m => m.id);
+
     if (c.authKind === 'chatgpt-subscription') {
       const supported = provider.models.filter(m =>
         isChatGptSubscriptionModel(m.id),
@@ -826,7 +836,8 @@ export class SettingsStore {
     if (m.source !== 'catalog' || !c) return false;
 
     if (
-      m.providerId === BIFROST_PROVIDER_ID &&
+      (m.providerId === BIFROST_PROVIDER_ID ||
+        m.providerId === COPILOT_PROVIDER_ID) &&
       c.gatewayModelIds &&
       !c.gatewayModelIds.includes(m.modelId)
     ) {
@@ -1781,6 +1792,9 @@ export class SettingsStore {
       this.auth.credentials?.[id] !== undefined
     )
       credential.gatewayModelIds = [];
+    // Another token may be on another plan: offer the whole catalog again until its check says what this one gets.
+    if (credential?.providerId === COPILOT_PROVIDER_ID)
+      delete credential.gatewayModelIds;
     const keys = {...this.auth.credentials};
     if (key) keys[id] = key;
     else delete keys[id];
@@ -2375,7 +2389,8 @@ export class SettingsStore {
     if (
       result.ok &&
       result.models &&
-      credential.providerId === BIFROST_PROVIDER_ID
+      (credential.providerId === BIFROST_PROVIDER_ID ||
+        credential.providerId === COPILOT_PROVIDER_ID)
     )
       credential.gatewayModelIds = result.models.map(m => m.id);
     if (

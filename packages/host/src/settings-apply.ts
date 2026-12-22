@@ -485,6 +485,8 @@ export function startCredentialCheck(
         settings.setCredentialCheck(id, {
           ok: true,
           fingerprint: probe.fingerprint,
+          // What this token's plan offers, so models it doesn't (but the catalog lists) are never picked.
+          models,
         });
       } catch (err: unknown) {
         settings.setCredentialCheck(id, {
