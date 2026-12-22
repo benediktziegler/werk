@@ -3,6 +3,7 @@ import {describe, it} from 'node:test';
 
 import {BIFROST_PROVIDER_ID} from '../../src/intelligence/models/bifrost.ts';
 import {OPENCODE_GO_PROVIDER_ID} from '../../src/intelligence/models/catalog.ts';
+import {COPILOT_PROVIDER_ID} from '../../src/intelligence/models/copilot.ts';
 import {
   providerHeadersFor,
   sessionIdForTags,
@@ -49,6 +50,15 @@ describe('provider header builders', () => {
 
     assert.equal(headers['x-opencode-session'], 'thread-42');
     assert.equal(headers['user-agent'], 'n8n-werk/1.0');
+  });
+
+  it('names a Copilot integration that is offered every model of the plan', () => {
+    assert.deepEqual(
+      providerHeadersFor(COPILOT_PROVIDER_ID, {apiKey: 'gho_x'}),
+      {
+        'Copilot-Integration-Id': 'vscode-chat',
+      },
+    );
   });
 
   it('derives stable session IDs from tags and falls back to a UUID', () => {

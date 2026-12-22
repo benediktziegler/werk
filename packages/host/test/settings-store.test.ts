@@ -383,6 +383,7 @@ test('a Copilot token offers only the models its plan has once checked', async t
     'claude-opus-5.5',
     'gpt-6-luna',
   ]);
+
   store.update({smallModelId: 'github-copilot/gpt-6-luna'});
 
   const fingerprint = store.credentialDiscoveryTarget(id)?.fingerprint;
@@ -426,6 +427,105 @@ test('a Copilot token offers only the models its plan has once checked', async t
   reopened.updateCredential(id, {apiKey: 'gho_second'});
   assert.ok(reopened.model('github-copilot/gpt-6-luna'));
   await reopened.flush();
+});
+
+test('a Copilot model served on the Responses API only connects through the Responses adapter', async t => {
+  const {SettingsStore, catalog: base} = await load();
+  const folder = mkdtempSync(path.join(tmpdir(), 'loop-copilot-responses-'));
+  t.after(() => rmSync(folder, {recursive: true, force: true}));
+
+  const like = (providerId: string, modelId: string, id: string) => {
+    const m = base[providerId]?.models.find(x => x.id === modelId);
+    assert.ok(m, `${providerId}/${modelId} in the snapshot`);
+
+    return {...m, id};
+  };
+
+  const luna = like('openai', 'gpt-6-luna', 'gpt-6-luna');
+  const haiku = like('anthropic', 'claude-haiku-5-5', 'claude-haiku-5.5');
+  const catalog = {
+    ...base,
+    'github-copilot': {
+      id: 'github-copilot',
+      name: 'GitHub Copilot',
+      adapter: 'openai-compatible' as const,
+      env: ['COPILOT_GITHUB_TOKEN'],
+      baseURL: 'https://api.githubcopilot.com',
+      models: [luna, haiku],
+    },
+  };
+
+  const {listProviders, resolveModel} = await import('@n8n-werk/core');
+  const store = await SettingsStore.open(testEnv(folder));
+  store.setCatalog(catalog);
+  const id = store.addCredential(
+    {name: '', providerId: 'github-copilot', apiKey: 'gho_first'},
+    listProviders(catalog),
+  );
+
+  const fingerprint = store.credentialDiscoveryTarget(id)?.fingerprint;
+  assert.ok(fingerprint);
+  // As Copilot's /models says for this plan: luna on /responses only, haiku on chat completions.
+  store.setCredentialCheck(id, {
+    ok: true,
+    fingerprint,
+    models: [
+      {...luna, responsesOnly: true},
+      {...haiku, responsesOnly: false},
+    ],
+  });
+
+  const lunaConn = store.connection('github-copilot/gpt-6-luna');
+  assert.equal(lunaConn?.config.adapter, 'openai');
+  assert.equal(lunaConn?.config.baseURL, 'https://api.githubcopilot.com');
+  assert.equal(lunaConn?.keys.model, 'gho_first');
+  assert.equal(
+    store.connection('github-copilot/claude-haiku-5.5')?.config.adapter,
+    'openai-compatible',
+  );
+
+  // It calls Copilot's /responses, not /chat/completions, as an integration offered every model of the plan.
+  assert.ok(lunaConn);
+  const sent: {url: string; integration: string | null}[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (
+    url: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    sent.push({
+      url: String(url instanceof Request ? url.url : url),
+      integration: new Headers(init?.headers).get('copilot-integration-id'),
+    });
+
+    return new Response('{}', {status: 500});
+  }) as typeof fetch;
+
+  try {
+    const {generateText} = await import('ai');
+    await generateText({
+      model: resolveModel(lunaConn.config, lunaConn.keys, {}).model,
+      prompt: 'hi',
+      maxRetries: 0,
+    }).catch(() => undefined);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  assert.deepEqual(sent, [
+    {
+      url: 'https://api.githubcopilot.com/responses',
+      integration: 'vscode-chat',
+    },
+  ]);
+
+  // Another token may be on another plan: back to chat completions until it's checked.
+  store.updateCredential(id, {apiKey: 'gho_second'});
+  assert.equal(
+    store.connection('github-copilot/gpt-6-luna')?.config.adapter,
+    'openai-compatible',
+  );
+
+  await store.flush();
 });
 
 test('multiple keys share a catalog and a custom endpoint keeps its own route', async t => {

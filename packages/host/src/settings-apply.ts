@@ -476,7 +476,12 @@ export function startCredentialCheck(
 
         await testModelConnection(
           resolveModel(
-            minimalReasoning({...config, baseURL: probe.config.baseURL}),
+            minimalReasoning({
+              ...config,
+              baseURL: probe.config.baseURL,
+              // Copilot serves some models on its Responses API only, which chat completions can't reach.
+              ...(model.responsesOnly && {adapter: 'openai' as const}),
+            }),
             probe.keys,
             {},
           ),

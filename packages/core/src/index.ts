@@ -73,6 +73,7 @@ export {
 } from './intelligence/models/bifrost.ts';
 export {
   COPILOT_PROVIDER_ID,
+  type CopilotModel,
   discoverCopilotModels,
 } from './intelligence/models/copilot.ts';
 export {modelHarnessFor} from './intelligence/models/harness/registry.ts';

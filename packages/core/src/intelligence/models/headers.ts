@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 
 import {BIFROST_PROVIDER_ID} from './bifrost.ts';
 import {OPENCODE_GO_PROVIDER_ID} from './catalog.ts';
+import {COPILOT_HEADERS, COPILOT_PROVIDER_ID} from './copilot.ts';
 import type {UsageTags} from './usage/meter.ts';
 
 /** Context passed to provider header builders when resolving a model. */
@@ -33,6 +34,7 @@ export const PROVIDER_HEADERS: Record<string, ProviderHeaderBuilder> = {
     'x-opencode-session': ctx.sessionId,
     'user-agent': WERK_USER_AGENT,
   }),
+  [COPILOT_PROVIDER_ID]: () => ({...COPILOT_HEADERS}),
 };
 
 /** Builds provider-specific headers for a resolved model. */

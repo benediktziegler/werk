@@ -3,16 +3,31 @@ import {baseURLProblem, type Catalog, type CatalogModel} from './catalog.ts';
 export const COPILOT_PROVIDER_ID = 'github-copilot';
 
 /**
- * The Copilot models this account can call through the OpenAI-compatible adapter: the catalog lists every model
- * Copilot has, but a given account or token only gets some, and many are `/responses` or `/v1/messages` only.
- * Asks Copilot's own `/models` list which are picker-enabled chat models, and returns their catalog entries.
+ * Copilot decides which models a request may use by the client it says it comes from. Without this header it takes
+ * werk for its CLI integration, which isn't offered some models the user's plan has, e.g. every Gemini model.
+ */
+export const COPILOT_HEADERS: Readonly<Record<string, string>> = {
+  'Copilot-Integration-Id': 'vscode-chat',
+};
+
+/** A Copilot model this account can call, and whether only Copilot's Responses API serves it. */
+export interface CopilotModel extends CatalogModel {
+  /** True when Copilot serves it on `/responses` only, so it needs the Responses adapter rather than chat completions. */
+  responsesOnly: boolean;
+}
+
+/**
+ * The Copilot models this account can call: the catalog lists every model Copilot has, but a given account or token
+ * only gets some, and Copilot serves each on `/chat/completions`, `/responses` or both. Asks Copilot's own `/models`
+ * list which are picker-enabled chat models served on either, and returns their catalog entries with which API to use.
+ * Chat completions is preferred when a model has both, so it keeps the OpenAI-compatible adapter.
  */
 export async function discoverCopilotModels(
   baseURL: string,
   apiKey: string,
   catalog: Catalog,
   opts: {fetch?: typeof fetch; timeoutMs?: number} = {},
-): Promise<CatalogModel[]> {
+): Promise<CopilotModel[]> {
   const problem = baseURLProblem(baseURL);
   if (problem) throw new Error(problem);
 
@@ -22,7 +37,11 @@ export async function discoverCopilotModels(
   try {
     res = await doFetch(`${baseURL.replace(/\/+$/, '')}/models`, {
       method: 'GET',
-      headers: {Authorization: `Bearer ${apiKey}`, Accept: 'application/json'},
+      headers: {
+        ...COPILOT_HEADERS,
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
+      },
       signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
     });
   } catch (err) {
@@ -53,7 +72,8 @@ export async function discoverCopilotModels(
       ? (payload as {data: unknown[]}).data
       : [];
 
-  const usable = new Set<string>();
+  /** Model id to whether it's served on `/responses` only. */
+  const usable = new Map<string, boolean>();
 
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
@@ -64,15 +84,15 @@ export async function discoverCopilotModels(
     };
 
     if (typeof id !== 'string' || model_picker_enabled === false) continue;
-
-    if (
-      Array.isArray(supported_endpoints) &&
-      supported_endpoints.includes('/chat/completions')
-    )
-      usable.add(id);
+    if (!Array.isArray(supported_endpoints)) continue;
+    const chat = supported_endpoints.includes('/chat/completions');
+    const responses = supported_endpoints.includes('/responses');
+    if (chat || responses) usable.set(id, !chat);
   }
 
-  return (catalog[COPILOT_PROVIDER_ID]?.models ?? []).filter(m =>
-    usable.has(m.id),
-  );
+  return (catalog[COPILOT_PROVIDER_ID]?.models ?? []).flatMap(m => {
+    const responsesOnly = usable.get(m.id);
+
+    return responsesOnly === undefined ? [] : [{...m, responsesOnly}];
+  });
 }

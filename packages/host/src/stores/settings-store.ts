@@ -144,6 +144,8 @@ interface StoredCredential {
    * Other metadata comes from the current catalog. Copilot without a list yet (never checked) offers its whole catalog.
    */
   gatewayModelIds?: string[];
+  /** GitHub Copilot models of `gatewayModelIds` that Copilot serves on `/responses` only, so they use the Responses adapter. */
+  responsesModelIds?: string[];
   /** Models offered by a Claude subscription from the last successful CLI discovery. */
   subscriptionModelIds?: string[];
   /** Previous credentialId (or null if unbound) for pre-existing catalog models adopted when this subscription was connected. */
@@ -980,7 +982,10 @@ export class SettingsStore {
     const isBifrost = credential.providerId === BIFROST_PROVIDER_ID;
     const adapter = isBifrost
       ? bifrostAdapterForModel(model.modelId)
-      : model.adapter;
+      : credential.providerId === COPILOT_PROVIDER_ID &&
+          credential.responsesModelIds?.includes(model.modelId)
+        ? 'openai'
+        : model.adapter;
 
     const baseURL =
       isBifrost && credential.baseURL
@@ -1792,9 +1797,13 @@ export class SettingsStore {
       this.auth.credentials?.[id] !== undefined
     )
       credential.gatewayModelIds = [];
+
     // Another token may be on another plan: offer the whole catalog again until its check says what this one gets.
-    if (credential?.providerId === COPILOT_PROVIDER_ID)
+    if (credential?.providerId === COPILOT_PROVIDER_ID) {
       delete credential.gatewayModelIds;
+      delete credential.responsesModelIds;
+    }
+
     const keys = {...this.auth.credentials};
     if (key) keys[id] = key;
     else delete keys[id];
@@ -2370,7 +2379,8 @@ export class SettingsStore {
           ok: boolean;
           message?: string;
           fingerprint: string;
-          models?: CatalogModel[];
+          /** Discovered models; Copilot ones say whether only its Responses API serves them. */
+          models?: (CatalogModel & {responsesOnly?: boolean})[];
         },
   ): void {
     if (result === 'checking') {
@@ -2393,6 +2403,14 @@ export class SettingsStore {
         credential.providerId === COPILOT_PROVIDER_ID)
     )
       credential.gatewayModelIds = result.models.map(m => m.id);
+    if (
+      result.ok &&
+      result.models &&
+      credential.providerId === COPILOT_PROVIDER_ID
+    )
+      credential.responsesModelIds = result.models
+        .filter(m => m.responsesOnly)
+        .map(m => m.id);
     if (
       result.ok &&
       result.models &&
